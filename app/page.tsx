@@ -114,43 +114,33 @@ export default function Home() {
       }
 
       try {
-        let chatId = linkedChatId;
-        if (!chatId) {
-          const { data: profile, error: profileError } = await supabase
-            .from('profiles')
-            .select('chat_id')
-            .eq('id', userId)
-            .maybeSingle();
-
-          if (isDevelopment) {
-            console.log('profile query result', profile);
-            console.log('profile query error', profileError);
-          }
-
-          if (profileError) throw profileError;
-          if (profile?.chat_id == null) {
-            if (isCurrentRequest) setStatus('unlinked');
-            return;
-          }
-          chatId = String(profile.chat_id);
+        const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+        if (sessionError || !session) {
+          router.replace('/login');
+          return;
         }
-
         const fromISO = getCairoPeriodStart(period);
-        const { data, error: transactionsError } = await supabase
-          .from('transactions')
-          .select('id, created_at, type, item, qty, amount, note, raw_text')
-          .eq('chat_id', chatId)
-          .gte('created_at', fromISO)
-          .order('created_at', { ascending: false })
-          .limit(1000);
+        const response = await fetch(`/api/dashboard?from=${encodeURIComponent(fromISO)}`, {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        });
 
-        if (isDevelopment) {
-          console.log('transactions query result', data);
-          console.log('transactions query error', transactionsError);
+        if (response.status === 401) {
+          router.replace('/login');
+          return;
+        }
+        if (!response.ok) throw new Error('Dashboard request failed.');
+
+        const result = await response.json() as {
+          status: string;
+          transactions: TransactionRecord[];
+        };
+        if (result.status === 'unlinked') {
+          if (isCurrentRequest) setStatus('unlinked');
+          return;
         }
 
-        if (transactionsError) throw transactionsError;
-        const rows = ((data ?? []) as TransactionRecord[]).map((row): Transaction => ({
+        const rows = result.transactions.map((row): Transaction => ({
           id: row.id,
           created_at: row.created_at,
           type: row.type as TransactionType,
@@ -181,7 +171,7 @@ export default function Home() {
     return () => {
       isCurrentRequest = false;
     };
-  }, [userId, period, retryKey, linkedChatId, isDevelopment]);
+  }, [userId, period, retryKey, linkedChatId, isDevelopment, router]);
 
   const retry = useCallback(() => setRetryKey((value) => value + 1), []);
 
@@ -196,21 +186,24 @@ export default function Home() {
     setIsSavingChatId(true);
     setTelegramError('');
     try {
-      const { data, error } = await supabase
-        .from('profiles')
-        .upsert({ id: userId, chat_id: chatId }, { onConflict: 'id' })
-        .select('id, chat_id')
-        .maybeSingle();
-
-      if (error) throw error;
-      if (!data || String(data.chat_id) !== chatId) {
-        throw new Error('Profile update did not affect the signed-in user row.');
-      }
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !session) throw new Error('Your session has expired.');
+      const response = await fetch('/api/profile/telegram', {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ chat_id: chatId }),
+      });
+      if (!response.ok) throw new Error('Profile update failed.');
+      const data = await response.json() as { chat_id: string };
+      if (String(data.chat_id) !== chatId) throw new Error('Profile update failed.');
 
       markTelegramLinked(chatId);
     } catch (error) {
       if (isDevelopment) console.log('profile update error', error);
-      setTelegramError('لم يتم حفظ الرقم. تحقق من صلاحية UPDATE لصفك في profiles عبر RLS.');
+      setTelegramError('لم يتم حفظ الرقم. حاول مرة تانية.');
     } finally {
       setIsSavingChatId(false);
     }

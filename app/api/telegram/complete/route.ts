@@ -1,18 +1,13 @@
 import { NextResponse } from 'next/server';
 import { isTelegramAuthFresh, verifyTelegramLogin } from '@/lib/telegram-auth';
 import type { TelegramWidgetUser } from '@/lib/telegram-widget';
-import { createUserSupabaseClient } from '@/lib/supabase-server';
+import { getAuthenticatedUser } from '@/lib/supabase-server';
+import { neonPool } from '@/lib/neon';
 
 export async function POST(request: Request) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
   if (!botToken) {
     return NextResponse.json({ ok: false, error: 'bot_token_missing' }, { status: 500 });
-  }
-
-  const authHeader = request.headers.get('authorization') || '';
-  const accessToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  if (!accessToken) {
-    return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 });
   }
 
   let payload: TelegramWidgetUser;
@@ -30,21 +25,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: 'invalid_telegram_login' }, { status: 403 });
   }
 
-  const supabase = createUserSupabaseClient(accessToken);
-  const { data: userData, error: userError } = await supabase.auth.getUser();
-  if (userError || !userData.user) {
+  const user = await getAuthenticatedUser(request);
+  if (!user) {
     return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 });
   }
 
   const chatId = String(payload.id);
-  const { error: updateError } = await supabase
-    .from('profiles')
-    .update({ chat_id: chatId })
-    .eq('id', userData.user.id);
-
-  if (updateError) {
+  try {
+    await neonPool.query(
+      `INSERT INTO profiles (id, chat_id)
+       VALUES ($1, $2)
+       ON CONFLICT (id) DO UPDATE SET chat_id = EXCLUDED.chat_id`,
+      [user.id, chatId],
+    );
+  } catch {
     return NextResponse.json(
-      { ok: false, error: 'profile_update_failed', details: updateError.message },
+      { ok: false, error: 'profile_update_failed' },
       { status: 500 },
     );
   }

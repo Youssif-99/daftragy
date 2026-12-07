@@ -31,3 +31,14 @@ export function createLinkSupabaseClient(): SupabaseClient {
     },
   );
 }
+
+export async function getAuthenticatedUser(request: Request) {
+  const authorization = request.headers.get('authorization') || '';
+  const accessToken = authorization.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length).trim()
+    : '';
+  if (!accessToken) return null;
+
+  const { data, error } = await createUserSupabaseClient(accessToken).auth.getUser();
+  return error ? null : data.user;
+}
